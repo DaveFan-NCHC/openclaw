@@ -223,6 +223,10 @@ function resolveAbsolutePath(value: string): string | null {
   return resolved;
 }
 
+function toPosixRelativePath(filePath: string): string {
+  return filePath.split(path.sep).join(path.posix.sep);
+}
+
 async function isAllowedSourcePath(params: {
   source: string;
   mediaRemoteHost?: string;

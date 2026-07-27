@@ -188,7 +188,7 @@ describe("stageSandboxMedia", () => {
       });
       const fileName = "photo.png";
       const mediaPath = await writeInboundMedia(home, fileName, "image-bytes");
-      const { ctx, sessionCtx } = createSandboxMediaContexts(`media://inbound/${fileName}`);
+      const { ctx, sessionCtx } = createSandboxMediaContexts(mediaPath);
 
       const result = await stageSandboxMedia({
         ctx,
