@@ -7,7 +7,10 @@ import { isInboundPathAllowed } from "@openclaw/media-core/inbound-path-policy";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { assertSandboxPath } from "../../agents/sandbox-paths.js";
-import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox.js";
+import {
+  ensureSandboxWorkspaceForSession,
+  resolveSandboxContext,
+} from "../../agents/sandbox.js";
 import { slugifySessionKey } from "../../agents/sandbox/shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
@@ -84,6 +87,7 @@ export async function stageSandboxMedia(params: {
   const usedNames = new Set<string>();
   const staged = new Map<number, string>();
   const stagedUrlAliases = new Set<number>();
+  let sandboxContextPromise: ReturnType<typeof resolveSandboxContext> | undefined;
   const hostWorkspaceStagingDir =
     !sandbox && !ctx.MediaRemoteHost
       ? path.join("media", "inbound", `openclaw-staged-${crypto.randomUUID()}`)
@@ -130,6 +134,23 @@ export async function stageSandboxMedia(params: {
           relativeDestPath: relativeDest,
           maxBytes: STAGED_MEDIA_MAX_BYTES,
         });
+      }
+      if (sandbox?.backendId === "ssh") {
+        sandboxContextPromise ??= resolveSandboxContext({
+          config: cfg,
+          sessionKey,
+          workspaceDir,
+        });
+        const sandboxContext = await sandboxContextPromise;
+        if (sandboxContext?.backendId === "ssh" && sandboxContext.fsBridge) {
+          // SSH workspaces are a remote copy after their first bootstrap. Keep the
+          // host-staged attachment for native readers, then inject that one file remotely.
+          await sandboxContext.fsBridge.writeFile({
+            filePath: relativeDest,
+            cwd: sandboxContext.containerWorkdir,
+            data: await fs.readFile(dest),
+          });
+        }
       }
     } catch (err) {
       if (err instanceof FsSafeError && err.code === "too-large") {
