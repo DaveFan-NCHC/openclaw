@@ -12,6 +12,7 @@ import {
 
 const sandboxMocks = vi.hoisted(() => ({
   ensureSandboxWorkspaceForSession: vi.fn(),
+  resolveSandboxContext: vi.fn(),
   assertSandboxPath: vi.fn(),
 }));
 const childProcessMocks = vi.hoisted(() => ({
@@ -117,6 +118,7 @@ async function rootCopyFromForTest({
 
 beforeEach(() => {
   sandboxMocks.ensureSandboxWorkspaceForSession.mockReset();
+  sandboxMocks.resolveSandboxContext.mockReset().mockResolvedValue(null);
   sandboxMocks.assertSandboxPath.mockReset().mockResolvedValue({ resolved: "", relative: "" });
   childProcessMocks.spawn.mockClear();
   fsSafeMocks.rootCopyFrom.mockReset().mockImplementation(rootCopyFromForTest);
@@ -150,6 +152,7 @@ async function setupSandboxWorkspace(home: string): Promise<{
   await fs.mkdir(sandboxDir, { recursive: true });
   sandboxMocks.ensureSandboxWorkspaceForSession.mockResolvedValue({
     workspaceDir: sandboxDir,
+    backendId: "docker",
     containerWorkdir: "/work",
   });
   return { cfg, workspaceDir, sandboxDir };
@@ -168,6 +171,42 @@ async function writeInboundMedia(
 }
 
 describe("stageSandboxMedia", () => {
+  it("copies staged inbound media into an existing SSH sandbox workspace", async () => {
+    await withSandboxMediaTempHome("openclaw-triggers-", async (home) => {
+      const { cfg, workspaceDir, sandboxDir } = await setupSandboxWorkspace(home);
+      const writeFile = vi.fn().mockResolvedValue(undefined);
+      sandboxMocks.resolveSandboxContext.mockResolvedValue({
+        backendId: "ssh",
+        containerWorkdir: "/remote/workspace",
+        fsBridge: { writeFile },
+      });
+      sandboxMocks.ensureSandboxWorkspaceForSession.mockResolvedValue({
+        workspaceDir: sandboxDir,
+        backendId: "ssh",
+        containerWorkdir: "/remote/workspace",
+      });
+      const fileName = "photo.png";
+      const mediaPath = await writeInboundMedia(home, fileName, "image-bytes");
+      const { ctx, sessionCtx } = createSandboxMediaContexts(`media://inbound/${fileName}`);
+
+      const result = await stageSandboxMedia({
+        ctx,
+        sessionCtx,
+        cfg,
+        sessionKey: "agent:main:main",
+        workspaceDir,
+      });
+
+      const stagedPath = `media/inbound/${fileName}`;
+      expect(result.staged.get(mediaPath)).toBe(stagedPath);
+      await expect(fs.readFile(join(sandboxDir, stagedPath), "utf8")).resolves.toBe("image-bytes");
+      expect(writeFile).toHaveBeenCalledWith({
+        filePath: stagedPath,
+        cwd: "/remote/workspace",
+        data: Buffer.from("image-bytes"),
+      });
+    });
+  });
   it("stages allowed media and blocks unsafe paths", async () => {
     await withSandboxMediaTempHome("openclaw-triggers-", async (home) => {
       const { cfg, workspaceDir, sandboxDir } = await setupSandboxWorkspace(home);

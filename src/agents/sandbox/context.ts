@@ -345,6 +345,7 @@ export async function ensureSandboxWorkspaceForSession(params: {
   });
   return {
     workspaceDir,
+    backendId: cfg.backend,
     ...(containerWorkdir ? { containerWorkdir } : {}),
     skillsWorkspaceDir,
     ...(skillsEligibility ? { skillsEligibility } : {}),

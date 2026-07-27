@@ -115,6 +115,7 @@ export type SandboxContext = {
 
 export type SandboxWorkspaceInfo = {
   workspaceDir: string;
+  backendId?: SandboxBackendId;
   containerWorkdir?: string;
   skillsWorkspaceDir?: string;
   skillsEligibility?: SkillEligibilityContext;

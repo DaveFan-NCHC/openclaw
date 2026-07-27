@@ -6,7 +6,10 @@ import { fileURLToPath } from "node:url";
 import { isInboundPathAllowed } from "@openclaw/media-core/inbound-path-policy";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { assertSandboxPath } from "../../agents/sandbox-paths.js";
-import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox.js";
+import {
+  ensureSandboxWorkspaceForSession,
+  resolveSandboxContext,
+} from "../../agents/sandbox.js";
 import { slugifySessionKey } from "../../agents/sandbox/shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
@@ -71,6 +74,7 @@ export async function stageSandboxMedia(params: {
 
   const usedNames = new Set<string>();
   const staged = new Map<string, string>(); // absolute source -> relative sandbox path
+  let sandboxContextPromise: ReturnType<typeof resolveSandboxContext> | undefined;
 
   for (const raw of rawPaths) {
     const source = resolveAbsolutePath(raw);
@@ -109,6 +113,23 @@ export async function stageSandboxMedia(params: {
           relativeDestPath: relativeDest,
           maxBytes: STAGED_MEDIA_MAX_BYTES,
         });
+      }
+      if (sandbox?.backendId === "ssh") {
+        sandboxContextPromise ??= resolveSandboxContext({
+          config: cfg,
+          sessionKey,
+          workspaceDir,
+        });
+        const sandboxContext = await sandboxContextPromise;
+        if (sandboxContext?.backendId === "ssh" && sandboxContext.fsBridge) {
+          // SSH workspaces are a remote copy after their first bootstrap. Keep the
+          // host-staged attachment for native readers, then inject that one file remotely.
+          await sandboxContext.fsBridge.writeFile({
+            filePath: relativeDest,
+            cwd: sandboxContext.containerWorkdir,
+            data: await fs.readFile(dest),
+          });
+        }
       }
     } catch (err) {
       if (err instanceof FsSafeError && err.code === "too-large") {

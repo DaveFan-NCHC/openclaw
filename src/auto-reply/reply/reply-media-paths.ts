@@ -1,5 +1,6 @@
 // Resolves media paths from reply payloads into runtime attachment metadata.
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
@@ -9,7 +10,10 @@ import {
   resolveAllowedManagedMediaPath,
   resolveSandboxedMediaSource,
 } from "../../agents/sandbox-paths.js";
-import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox.js";
+import {
+  ensureSandboxWorkspaceForSession,
+  resolveSandboxContext,
+} from "../../agents/sandbox.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { resolveChannelAccountMediaMaxMb } from "../../media/configured-max-bytes.js";
@@ -82,18 +86,33 @@ export function createReplyMediaPathNormalizer(params: {
     channel: params.messageProvider,
     accountId: params.accountId,
   });
-  let sandboxRootPromise: Promise<string | undefined> | undefined;
+  let sandboxInfoPromise: ReturnType<typeof ensureSandboxWorkspaceForSession> | undefined;
+  let sandboxContextPromise: ReturnType<typeof resolveSandboxContext> | undefined;
   const persistedMediaBySource = new Map<string, Promise<string>>();
 
-  const resolveSandboxRoot = async (): Promise<string | undefined> => {
-    if (!sandboxRootPromise) {
-      sandboxRootPromise = ensureSandboxWorkspaceForSession({
-        config: params.cfg,
-        sessionKey: params.sessionKey,
-        workspaceDir: params.workspaceDir,
-      }).then((sandbox) => sandbox?.workspaceDir);
+  const resolveSandboxInfo = async () => {
+    sandboxInfoPromise ??= ensureSandboxWorkspaceForSession({
+      config: params.cfg,
+      sessionKey: params.sessionKey,
+      workspaceDir: params.workspaceDir,
+    });
+    return await sandboxInfoPromise;
+  };
+
+  const resolveSshSandboxContext = async () => {
+    const sandboxInfo = await resolveSandboxInfo();
+    if (sandboxInfo?.backendId !== "ssh") {
+      return undefined;
     }
-    return await sandboxRootPromise;
+    sandboxContextPromise ??= resolveSandboxContext({
+      config: params.cfg,
+      sessionKey: params.sessionKey,
+      workspaceDir: params.workspaceDir,
+    });
+    const sandboxContext = await sandboxContextPromise;
+    return sandboxContext?.backendId === "ssh" && sandboxContext.fsBridge
+      ? sandboxContext
+      : undefined;
   };
 
   const resolveMediaAccessForSource = (media: string) =>
@@ -138,6 +157,52 @@ export function createReplyMediaPathNormalizer(params: {
     return await persistPromise;
   };
 
+  const persistSshSandboxReplyMedia = async (media: string): Promise<string | undefined> => {
+    const sandboxContext = await resolveSshSandboxContext();
+    const fsBridge = sandboxContext?.fsBridge;
+    if (!sandboxContext || !fsBridge) {
+      return undefined;
+    }
+    let sandboxPath = media;
+    if (FILE_URL_RE.test(sandboxPath)) {
+      try {
+        sandboxPath = fileURLToPath(sandboxPath);
+      } catch {
+        return undefined;
+      }
+    }
+    let resolvedPath: ReturnType<typeof fsBridge.resolvePath>;
+    try {
+      resolvedPath = fsBridge.resolvePath({
+        filePath: sandboxPath,
+        cwd: sandboxContext.containerWorkdir,
+      });
+    } catch {
+      return undefined;
+    }
+    const stat = await fsBridge.stat({ filePath: resolvedPath.containerPath });
+    if (!stat) {
+      throw new Error(`Sandbox media file not found: ${media}`);
+    }
+    if (stat.type !== "file") {
+      throw new Error(`Sandbox media path is not a file: ${media}`);
+    }
+    const remotePath = resolvedPath.containerPath;
+    return (
+      await resolveOutboundAttachmentFromUrl(remotePath, maxBytes, {
+        // The reader below accepts only this bridge-resolved remote path. The
+        // lexical root satisfies the loader contract without widening host reads.
+        localRoots: [path.posix.dirname(remotePath)],
+        readFile: async (filePath) => {
+          if (filePath !== remotePath) {
+            throw new Error(`Unexpected sandbox media path: ${filePath}`);
+          }
+          return await fsBridge.readFile({ filePath: remotePath });
+        },
+      })
+    ).path;
+  };
+
   const resolveWorkspaceRelativeMedia = (media: string): string => {
     const relativeWorkspacePath = toRelativeWorkspacePath(params.workspaceDir, media, {
       cwd: params.workspaceDir,
@@ -165,23 +230,30 @@ export function createReplyMediaPathNormalizer(params: {
     if (isPassThroughRemoteMediaSource(media)) {
       return media;
     }
+    const likelyLocalMedia = isLikelyLocalMediaSource(media);
+    const sandboxInfo = likelyLocalMedia ? await resolveSandboxInfo() : undefined;
+    if (sandboxInfo?.backendId === "ssh") {
+      const remoteSandboxMedia = await persistSshSandboxReplyMedia(media);
+      if (remoteSandboxMedia) {
+        return remoteSandboxMedia;
+      }
+    }
     const absoluteWorkspaceMedia = resolveAbsoluteWorkspaceMedia(media);
     if (absoluteWorkspaceMedia) {
       return await persistLocalReplyMedia(absoluteWorkspaceMedia);
     }
     const isRelativeLocalMedia =
-      isLikelyLocalMediaSource(media) &&
+      likelyLocalMedia &&
       !FILE_URL_RE.test(media) &&
       !media.startsWith("~") &&
       !path.isAbsolute(media) &&
       !WINDOWS_DRIVE_RE.test(media);
-    const sandboxRoot = await resolveSandboxRoot();
-    if (sandboxRoot) {
+    if (sandboxInfo?.workspaceDir) {
       let sandboxResolvedMedia: string;
       try {
         sandboxResolvedMedia = await resolveSandboxedMediaSource({
           media,
-          sandboxRoot,
+          sandboxRoot: sandboxInfo.workspaceDir,
         });
       } catch (err) {
         if (FILE_URL_RE.test(media)) {
@@ -197,7 +269,7 @@ export function createReplyMediaPathNormalizer(params: {
     if (isRelativeLocalMedia) {
       return await persistLocalReplyMedia(resolveWorkspaceRelativeMedia(media));
     }
-    if (!isLikelyLocalMediaSource(media)) {
+    if (!likelyLocalMedia) {
       return media;
     }
     if (FILE_URL_RE.test(media)) {

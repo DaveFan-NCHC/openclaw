@@ -251,6 +251,7 @@ describe("resolveSandboxContext", () => {
         sessionKey: "agent:worker:task",
         workspaceDir: "/tmp/openclaw-test",
       });
+      expect(workspace?.backendId).toBe("test-backend");
       expect(workspace?.containerWorkdir).toBe("/runtime/workspace");
     } finally {
       restore();
