@@ -92,5 +92,11 @@ export type SandboxBackendHandle = {
     token?: unknown;
   }) => Promise<void>;
   runShellCommand(params: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
+  /** Backend-owned ingress path for attachments that must be visible before an agent run. */
+  stageInboundFile?: (params: {
+    relativePath: string;
+    data: Buffer;
+    signal?: AbortSignal;
+  }) => Promise<void>;
   createFsBridge?: (params: { sandbox: SandboxFsBridgeContext }) => SandboxFsBridge;
 };

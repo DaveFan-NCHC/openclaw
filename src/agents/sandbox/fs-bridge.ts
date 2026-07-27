@@ -75,10 +75,11 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
   async readFile(params: {
     filePath: string;
     cwd?: string;
+    maxBytes?: number;
     signal?: AbortSignal;
   }): Promise<Buffer> {
     const target = this.resolveResolvedPath(params);
-    return this.readPinnedFile(target);
+    return this.readPinnedFile(target, params.maxBytes);
   }
 
   async copyFile(params: {
@@ -281,9 +282,36 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     });
   }
 
-  private async readPinnedFile(target: SandboxResolvedFsPath): Promise<Buffer> {
+  private async readPinnedFile(
+    target: SandboxResolvedFsPath,
+    maxBytes?: number,
+  ): Promise<Buffer> {
+    if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
+      throw new Error(`Invalid sandbox read limit: ${maxBytes}`);
+    }
     const opened = await this.pathGuard.openReadableFile(target);
     try {
+      if (maxBytes !== undefined && fs.fstatSync(opened.fd).size > maxBytes) {
+        throw new Error(`Sandbox file exceeds the ${maxBytes}-byte read limit: ${target.containerPath}`);
+      }
+      if (maxBytes !== undefined) {
+        const chunks: Buffer[] = [];
+        let bytesRead = 0;
+        while (true) {
+          const chunk = Buffer.allocUnsafe(Math.min(65_536, maxBytes - bytesRead + 1));
+          const read = fs.readSync(opened.fd, chunk, 0, chunk.length, null);
+          if (read === 0) {
+            return Buffer.concat(chunks, bytesRead);
+          }
+          bytesRead += read;
+          if (bytesRead > maxBytes) {
+            throw new Error(
+              `Sandbox file exceeds the ${maxBytes}-byte read limit: ${target.containerPath}`,
+            );
+          }
+          chunks.push(chunk.subarray(0, read));
+        }
+      }
       return fs.readFileSync(opened.fd);
     } finally {
       fs.closeSync(opened.fd);

@@ -76,6 +76,20 @@ const FORCED_COPY_FAILURE_MUTATION_PYTHON = SANDBOX_PINNED_MUTATION_PYTHON.repla
   "        raise OSError(errno.ENOSPC, 'forced copy failure')\n        copy_completed = True",
 );
 
+const PARTIAL_STDOUT_WRITE_MUTATION_PYTHON = SANDBOX_PINNED_MUTATION_PYTHON.replace(
+  "def read_file(parent_fd, basename, max_bytes):",
+  [
+    "original_write = os.write",
+    "def partial_stdout_write(file_fd, data):",
+    "    if file_fd == 1 and len(data) > 1:",
+    "        return original_write(file_fd, data[:max(1, len(data) // 2)])",
+    "    return original_write(file_fd, data)",
+    "os.write = partial_stdout_write",
+    "",
+    "def read_file(parent_fd, basename, max_bytes):",
+  ].join("\n"),
+);
+
 const FORCED_EXDEV_WITH_LATE_SOURCE_WRITE_MUTATION_PYTHON = FORCED_EXDEV_MUTATION_PYTHON.replace(
   "        remove_copied_entry(src_parent_fd, src_basename, ('dir', entry_identity(src_stat), copied_children))",
   [
@@ -187,6 +201,33 @@ describe("sandbox pinned mutation helper", () => {
         const hardlinkResult = runMutation(["read", workspace, "nested", "hardlinked.txt"]);
         expect(hardlinkResult.status).not.toBe(0);
         expect(hardlinkResult.stderr).toMatch(/hardlinked file/i);
+
+        await fs.writeFile(path.join(workspace, "oversized.txt"), "hello", "utf8");
+        const oversizedResult = runMutation(["read", workspace, "", "oversized.txt", "4"]);
+        expect(oversizedResult.status).not.toBe(0);
+        expect(oversizedResult.stderr).toMatch(/file exceeds read limit/i);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "preserves every byte when stdout accepts partial writes",
+    async () => {
+      await withTempDir({ prefix: "openclaw-mutation-helper-" }, async (root) => {
+        const workspace = path.join(root, "workspace");
+        const payload = "x".repeat(70 * 1024);
+        await fs.mkdir(workspace, { recursive: true });
+        await fs.writeFile(path.join(workspace, "large.txt"), payload, "utf8");
+
+        const result = runMutationWithSource(PARTIAL_STDOUT_WRITE_MUTATION_PYTHON, [
+          "read",
+          workspace,
+          "",
+          "large.txt",
+        ]);
+
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe(payload);
       });
     },
   );

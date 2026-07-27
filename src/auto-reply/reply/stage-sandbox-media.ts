@@ -142,14 +142,16 @@ export async function stageSandboxMedia(params: {
           workspaceDir,
         });
         const sandboxContext = await sandboxContextPromise;
-        if (sandboxContext?.backendId === "ssh" && sandboxContext.fsBridge) {
+        const stageInboundFile = sandboxContext?.backend?.stageInboundFile;
+        if (sandboxContext?.backendId === "ssh" && stageInboundFile) {
           // SSH workspaces are a remote copy after their first bootstrap. Keep the
           // host-staged attachment for native readers, then inject that one file remotely.
-          await sandboxContext.fsBridge.writeFile({
-            filePath: relativeDest,
-            cwd: sandboxContext.containerWorkdir,
+          await stageInboundFile({
+            relativePath: toPosixRelativePath(relativeDest),
             data: await fs.readFile(dest),
           });
+        } else {
+          throw new Error("SSH sandbox backend does not support inbound media staging");
         }
       }
     } catch (err) {

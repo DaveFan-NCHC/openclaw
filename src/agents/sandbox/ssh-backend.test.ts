@@ -481,6 +481,37 @@ describe("ssh sandbox backend", () => {
     expect(sshMocks.disposeSshSandboxSession).toHaveBeenCalledTimes(2);
   });
 
+  it("stages inbound files through the backend-owned remote workspace path", async () => {
+    const backend = await createSshSandboxBackend({
+      sessionKey: "agent:worker:task",
+      scopeKey: "agent:worker",
+      workspaceDir: "/tmp/workspace",
+      agentWorkspaceDir: "/tmp/workspace",
+      cfg: createBackendSandboxConfig({ target: "peter@example.com:2222" }),
+    });
+
+    await expect(
+      backend.stageInboundFile?.({
+        relativePath: "media/inbound/photo.png",
+        data: Buffer.from("image-bytes"),
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(sshMocks.runSshSandboxCommand).toHaveBeenCalledTimes(2);
+    const writeParams = requireSshRunCommandParams(1);
+    expect(writeParams.stdin).toEqual(Buffer.from("image-bytes"));
+    expect(writeParams.remoteCommand).toContain("python3 /dev/fd/3");
+    expect(writeParams.remoteCommand).toContain("media/inbound");
+    expect(writeParams.remoteCommand).toContain("photo.png");
+
+    await expect(
+      backend.stageInboundFile?.({
+        relativePath: "../outside.png",
+        data: Buffer.from("blocked"),
+      }),
+    ).rejects.toThrow("Invalid SSH sandbox inbound media path");
+  });
+
   it("validates remote workdirs before exec accepts backend-owned cwd", async () => {
     sshMocks.runSshSandboxCommand
       .mockResolvedValueOnce({

@@ -230,7 +230,7 @@ describe("createReplyMediaPathNormalizer", () => {
     await expect((firstReader as (filePath: string) => Promise<Buffer>)(remotePhoto)).resolves.toEqual(
       Buffer.from("image-bytes"),
     );
-    expect(readFile).toHaveBeenCalledWith({ filePath: remotePhoto });
+    expect(readFile).toHaveBeenCalledWith({ filePath: remotePhoto, maxBytes: 100 * 1024 * 1024 });
   });
 
   it("drops a missing SSH sandbox attachment without falling back to the local mirror", async () => {
@@ -260,6 +260,68 @@ describe("createReplyMediaPathNormalizer", () => {
     expectNoMedia(result);
     expect(resolveOutboundAttachmentFromUrl).not.toHaveBeenCalled();
     expect(result.text).toBe("⚠️ Media failed.");
+  });
+
+  it("drops oversized SSH sandbox attachments before reading remote bytes", async () => {
+    const remoteWorkspace = "/srv/openclaw-ssh/workspace";
+    const remotePath = `${remoteWorkspace}/out/oversized.png`;
+    const readFile = vi.fn();
+    ensureSandboxWorkspaceForSession.mockResolvedValue({
+      workspaceDir: "/tmp/sandboxes/session-1",
+      backendId: "ssh",
+      containerWorkdir: remoteWorkspace,
+    });
+    resolveSandboxContext.mockResolvedValue({
+      backendId: "ssh",
+      containerWorkdir: remoteWorkspace,
+      fsBridge: {
+        resolvePath: () => ({ relativePath: "out/oversized.png", containerPath: remotePath }),
+        stat: vi.fn().mockResolvedValue({ type: "file", size: 101 * 1024 * 1024, mtimeMs: 0 }),
+        readFile,
+      },
+    });
+    const normalize = createReplyMediaPathNormalizer({
+      cfg: {},
+      sessionKey: "session-key",
+      workspaceDir: "/tmp/agent-workspace",
+    });
+
+    const result = await normalize({ mediaUrls: ["./out/oversized.png"] });
+
+    expectNoMedia(result);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(resolveOutboundAttachmentFromUrl).not.toHaveBeenCalled();
+  });
+
+  it("caps SSH reads at the command transport buffer when the channel allows larger media", async () => {
+    const remoteWorkspace = "/srv/openclaw-ssh/workspace";
+    const remotePath = `${remoteWorkspace}/out/oversized.png`;
+    const readFile = vi.fn();
+    ensureSandboxWorkspaceForSession.mockResolvedValue({
+      workspaceDir: "/tmp/sandboxes/session-1",
+      backendId: "ssh",
+      containerWorkdir: remoteWorkspace,
+    });
+    resolveSandboxContext.mockResolvedValue({
+      backendId: "ssh",
+      containerWorkdir: remoteWorkspace,
+      fsBridge: {
+        resolvePath: () => ({ relativePath: "out/oversized.png", containerPath: remotePath }),
+        stat: vi.fn().mockResolvedValue({ type: "file", size: 101 * 1024 * 1024, mtimeMs: 0 }),
+        readFile,
+      },
+    });
+    const normalize = createReplyMediaPathNormalizer({
+      cfg: { agents: { defaults: { mediaMaxMb: 200 } } },
+      sessionKey: "session-key",
+      workspaceDir: "/tmp/agent-workspace",
+    });
+
+    const result = await normalize({ mediaUrls: ["./out/oversized.png"] });
+
+    expectNoMedia(result);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(resolveOutboundAttachmentFromUrl).not.toHaveBeenCalled();
   });
 
   it("drops sandbox-mapped media when staging fails instead of retrying the workspace fallback", async () => {
@@ -344,6 +406,7 @@ describe("createReplyMediaPathNormalizer", () => {
   it("stages absolute workspace media paths before sandbox mapping", async () => {
     ensureSandboxWorkspaceForSession.mockResolvedValue({
       workspaceDir: "/tmp/sandboxes/session-1",
+      backendId: "ssh",
       containerWorkdir: "/workspace",
     });
     const absolutePath = "/Users/peter/.openclaw/workspace/reports/screenshot.png";

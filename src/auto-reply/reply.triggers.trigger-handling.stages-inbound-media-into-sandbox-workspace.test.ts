@@ -172,18 +172,19 @@ async function writeInboundMedia(
 }
 
 describe("stageSandboxMedia", () => {
-  it("copies staged inbound media into an existing SSH sandbox workspace", async () => {
+  it("injects staged inbound media into an existing read-only SSH sandbox workspace", async () => {
     await withSandboxMediaTempHome("openclaw-triggers-", async (home) => {
       const { cfg, workspaceDir, sandboxDir } = await setupSandboxWorkspace(home);
-      const writeFile = vi.fn().mockResolvedValue(undefined);
+      const stageInboundFile = vi.fn().mockResolvedValue(undefined);
       sandboxMocks.resolveSandboxContext.mockResolvedValue({
         backendId: "ssh",
         containerWorkdir: "/remote/workspace",
-        fsBridge: { writeFile },
+        backend: { stageInboundFile },
       });
       sandboxMocks.ensureSandboxWorkspaceForSession.mockResolvedValue({
         workspaceDir: sandboxDir,
         backendId: "ssh",
+        workspaceAccess: "ro",
         containerWorkdir: "/remote/workspace",
       });
       const fileName = "photo.png";
@@ -201,9 +202,8 @@ describe("stageSandboxMedia", () => {
       const stagedPath = `media/inbound/${fileName}`;
       expect(result.staged.get(0)).toBe(stagedPath);
       await expect(fs.readFile(join(sandboxDir, stagedPath), "utf8")).resolves.toBe("image-bytes");
-      expect(writeFile).toHaveBeenCalledWith({
-        filePath: stagedPath,
-        cwd: "/remote/workspace",
+      expect(stageInboundFile).toHaveBeenCalledWith({
+        relativePath: stagedPath,
         data: Buffer.from("image-bytes"),
       });
     });
