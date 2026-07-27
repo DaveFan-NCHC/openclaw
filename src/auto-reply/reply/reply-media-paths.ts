@@ -1,10 +1,12 @@
 // Resolves media paths from reply payloads into runtime attachment metadata.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { maxBytesForKind } from "@openclaw/media-core/constants";
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolvePathFromInput, toRelativeWorkspacePath } from "../../agents/path-policy.js";
+import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "../../agents/sandbox/constants.js";
 import {
   assertMediaNotDataUrl,
   resolveAllowedManagedMediaPath,
@@ -187,6 +189,15 @@ export function createReplyMediaPathNormalizer(params: {
     if (stat.type !== "file") {
       throw new Error(`Sandbox media path is not a file: ${media}`);
     }
+    // Match web-media's fetch allowance: an image may be larger before it is
+    // compressed, while the bridge still bounds bytes buffered over SSH.
+    const readBudget = Math.min(
+      Math.max(maxBytes, maxBytesForKind("document")),
+      SANDBOX_COMMAND_MAX_BUFFER_BYTES,
+    );
+    if (stat.size > readBudget) {
+      throw new Error(`Sandbox media file exceeds the ${readBudget}-byte read limit: ${media}`);
+    }
     const remotePath = resolvedPath.containerPath;
     return (
       await resolveOutboundAttachmentFromUrl(remotePath, maxBytes, {
@@ -197,7 +208,7 @@ export function createReplyMediaPathNormalizer(params: {
           if (filePath !== remotePath) {
             throw new Error(`Unexpected sandbox media path: ${filePath}`);
           }
-          return await fsBridge.readFile({ filePath: remotePath });
+          return await fsBridge.readFile({ filePath: remotePath, maxBytes: readBudget });
         },
       })
     ).path;
@@ -231,16 +242,16 @@ export function createReplyMediaPathNormalizer(params: {
       return media;
     }
     const likelyLocalMedia = isLikelyLocalMediaSource(media);
+    const absoluteWorkspaceMedia = resolveAbsoluteWorkspaceMedia(media);
+    if (absoluteWorkspaceMedia) {
+      return await persistLocalReplyMedia(absoluteWorkspaceMedia);
+    }
     const sandboxInfo = likelyLocalMedia ? await resolveSandboxInfo() : undefined;
     if (sandboxInfo?.backendId === "ssh") {
       const remoteSandboxMedia = await persistSshSandboxReplyMedia(media);
       if (remoteSandboxMedia) {
         return remoteSandboxMedia;
       }
-    }
-    const absoluteWorkspaceMedia = resolveAbsoluteWorkspaceMedia(media);
-    if (absoluteWorkspaceMedia) {
-      return await persistLocalReplyMedia(absoluteWorkspaceMedia);
     }
     const isRelativeLocalMedia =
       likelyLocalMedia &&

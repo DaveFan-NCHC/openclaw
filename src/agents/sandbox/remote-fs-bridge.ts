@@ -85,8 +85,15 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   async readFile(params: {
     filePath: string;
     cwd?: string;
+    maxBytes?: number;
     signal?: AbortSignal;
   }): Promise<Buffer> {
+    if (
+      params.maxBytes !== undefined &&
+      (!Number.isSafeInteger(params.maxBytes) || params.maxBytes < 0)
+    ) {
+      throw new Error(`Invalid sandbox read limit: ${params.maxBytes}`);
+    }
     const target = this.resolveTarget(params);
     const relativePath = path.posix.relative(target.mountRootPath, target.containerPath);
     if (
@@ -102,6 +109,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         target.mountRootPath,
         path.posix.dirname(relativePath) === "." ? "" : path.posix.dirname(relativePath),
         path.posix.basename(relativePath),
+        String(params.maxBytes ?? -1),
       ],
       signal: params.signal,
     });

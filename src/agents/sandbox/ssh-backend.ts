@@ -20,6 +20,7 @@ import {
   createRemoteShellSandboxFsBridge,
   type RemoteShellSandboxHandle,
 } from "./remote-fs-bridge.js";
+import { SANDBOX_PINNED_MUTATION_PYTHON } from "./fs-bridge-mutation-helper.js";
 import { sanitizeEnvVars } from "./sanitize-env-vars.js";
 import {
   buildRemoteCommand,
@@ -184,6 +185,7 @@ class SshSandboxBackendImpl {
         }
       },
       runShellCommand: async (command) => await this.runRemoteShellScript(command),
+      stageInboundFile: async (params) => await this.stageInboundFile(params),
       createFsBridge: ({ sandbox }) =>
         createRemoteShellSandboxFsBridge({
           sandbox,
@@ -299,6 +301,33 @@ class SshSandboxBackendImpl {
     });
   }
 
+  private async stageInboundFile(params: {
+    relativePath: string;
+    data: Buffer;
+    signal?: AbortSignal;
+  }): Promise<void> {
+    const { parentPath, basename } = resolveRemoteInboundStagingPath(params.relativePath);
+    // Ingress is backend-owned so attachment delivery remains available when
+    // the agent workspace is ro/none; arbitrary agent fs writes stay blocked.
+    await this.runRemoteShellScript({
+      script: [
+        "set -eu",
+        "python3 /dev/fd/3 \"$@\" 3<<'PY'",
+        SANDBOX_PINNED_MUTATION_PYTHON,
+        "PY",
+      ].join("\n"),
+      args: [
+        "write",
+        this.params.runtimePaths.remoteWorkspaceDir,
+        parentPath,
+        basename,
+        "1",
+      ],
+      stdin: params.data,
+      signal: params.signal,
+    });
+  }
+
   async runRemoteShellScript(
     params: SandboxBackendCommandParams,
   ): Promise<SandboxBackendCommandResult> {
@@ -331,6 +360,27 @@ async function isExistingDirectory(dir: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function resolveRemoteInboundStagingPath(relativePath: string): {
+  parentPath: string;
+  basename: string;
+} {
+  const normalized = path.posix.normalize(relativePath.replaceAll("\\", "/"));
+  if (
+    normalized === "media/inbound" ||
+    !normalized.startsWith("media/inbound/") ||
+    normalized.startsWith("../") ||
+    path.posix.isAbsolute(normalized)
+  ) {
+    throw new Error(`Invalid SSH sandbox inbound media path: ${relativePath}`);
+  }
+  const basename = path.posix.basename(normalized);
+  const parentPath = path.posix.dirname(normalized);
+  if (!basename || basename === "." || basename === ".." || parentPath === ".") {
+    throw new Error(`Invalid SSH sandbox inbound media path: ${relativePath}`);
+  }
+  return { parentPath, basename };
 }
 
 export function resolveSshRuntimePaths(

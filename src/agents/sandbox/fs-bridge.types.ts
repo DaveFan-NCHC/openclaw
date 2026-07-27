@@ -21,7 +21,13 @@ export type SandboxFsStat = {
 /** Filesystem operations exposed across the sandbox boundary. */
 export type SandboxFsBridge = {
   resolvePath(params: { filePath: string; cwd?: string }): SandboxResolvedPath;
-  readFile(params: { filePath: string; cwd?: string; signal?: AbortSignal }): Promise<Buffer>;
+  readFile(params: {
+    filePath: string;
+    cwd?: string;
+    /** Reject reads above this byte limit before buffering them across the sandbox boundary. */
+    maxBytes?: number;
+    signal?: AbortSignal;
+  }): Promise<Buffer>;
   writeFile(params: {
     filePath: string;
     cwd?: string;

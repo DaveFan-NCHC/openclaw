@@ -97,8 +97,25 @@ describe("remote sandbox fs bridge", () => {
         expect(calls).toHaveLength(1);
         expect(calls[0]?.args?.[0]).toBe("read");
         expect(calls[0]?.script).toContain("python3 /dev/fd/3 \"$@\" 3<<'PY'");
-        expect(calls[0]?.script).toContain("read_file(parent_fd, basename)");
+        expect(calls[0]?.script).toContain("read_file(parent_fd, basename, max_bytes)");
         expect(calls[0]?.script).not.toContain('cat -- "$1"');
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "enforces a read limit inside the pinned remote helper",
+    async () => {
+      await withTempDir("openclaw-remote-fs-bridge-", async (stateDir) => {
+        const workspacePath = path.join(stateDir, "workspace");
+        await fs.mkdir(workspacePath, { recursive: true });
+        const workspaceDir = await fs.realpath(workspacePath);
+        await fs.writeFile(path.join(workspaceDir, "note.txt"), "hello", "utf8");
+        const bridge = createWorkspaceReadBridge(workspaceDir);
+
+        await expect(bridge.readFile({ filePath: "note.txt", maxBytes: 4 })).rejects.toThrow(
+          /file exceeds read limit/i,
+        );
       });
     },
   );
